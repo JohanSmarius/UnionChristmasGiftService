@@ -1,0 +1,151 @@
+### Works against both `main` (exception-based) and `unions` (result-union based) branches.
+### Run the API first: dotnet run --project src/ChristmasGifts.Api
+@host = http://localhost:5172
+
+### 1. Create a gift list (captures list id + owner token)
+# @name createList
+POST {{host}}/gift-lists/
+Content-Type: application/json
+
+{
+  "ownerName": "Alice",
+  "maxTotalPerBuyer": 100.00
+}
+
+###
+@listId = {{createList.response.body.giftListId}}
+@ownerToken = {{createList.response.body.ownerToken}}
+
+### 2. Add a gift (owner) -> 201
+# @name addGift
+POST {{host}}/gift-lists/{{listId}}/gifts
+Content-Type: application/json
+X-Owner-Token: {{ownerToken}}
+
+{
+  "name": "Wool socks",
+  "price": 15.50
+}
+
+###
+@giftId = {{addGift.response.body.id}}
+
+### 3. Add a second gift (to be removed later)
+# @name addGift2
+POST {{host}}/gift-lists/{{listId}}/gifts
+Content-Type: application/json
+X-Owner-Token: {{ownerToken}}
+
+{
+  "name": "Board game",
+  "price": 40.00
+}
+
+###
+@giftId2 = {{addGift2.response.body.id}}
+
+### 4. Owner view (no purchase info) -> 200
+GET {{host}}/gift-lists/{{listId}}/owner-view
+X-Owner-Token: {{ownerToken}}
+
+### 5. Buyer view -> 200
+GET {{host}}/gift-lists/{{listId}}/gifts
+
+### 6. Purchase a gift -> 204
+POST {{host}}/gift-lists/{{listId}}/gifts/{{giftId}}/purchase
+Content-Type: application/json
+
+{
+  "buyerName": "Bob"
+}
+
+### 7. Purchase same gift again -> 409 Gift already taken
+POST {{host}}/gift-lists/{{listId}}/gifts/{{giftId}}/purchase
+Content-Type: application/json
+
+{
+  "buyerName": "Carol"
+}
+
+### 8. Buyer exceeds max total (15.50 + 40.00 + ... ) -> 422 when over 100
+POST {{host}}/gift-lists/{{listId}}/gifts
+Content-Type: application/json
+X-Owner-Token: {{ownerToken}}
+
+{
+  "name": "Expensive gadget",
+  "price": 90.00
+}
+
+###
+# @name addGift3
+POST {{host}}/gift-lists/{{listId}}/gifts
+Content-Type: application/json
+X-Owner-Token: {{ownerToken}}
+
+{
+  "name": "Headphones",
+  "price": 90.00
+}
+
+###
+@giftId3 = {{addGift3.response.body.id}}
+
+### 9. Bob buys the expensive gift -> 422 Total too expensive
+POST {{host}}/gift-lists/{{listId}}/gifts/{{giftId3}}/purchase
+Content-Type: application/json
+
+{
+  "buyerName": "Bob"
+}
+
+### 10. Remove a gift (owner) -> 204
+DELETE {{host}}/gift-lists/{{listId}}/gifts/{{giftId2}}
+X-Owner-Token: {{ownerToken}}
+
+### 11. Purchase a removed gift -> 409 Gift removed by requestor
+POST {{host}}/gift-lists/{{listId}}/gifts/{{giftId2}}/purchase
+Content-Type: application/json
+
+{
+  "buyerName": "Dave"
+}
+
+### --- Error cases ---
+
+### 12. Missing owner token -> 403 Forbidden
+GET {{host}}/gift-lists/{{listId}}/owner-view
+
+### 13. Wrong owner token -> 403 Forbidden
+GET {{host}}/gift-lists/{{listId}}/owner-view
+X-Owner-Token: 00000000-0000-0000-0000-000000000001
+
+### 14. Unknown list -> 404 Gift list not found
+GET {{host}}/gift-lists/00000000-0000-0000-0000-000000000002/gifts
+
+### 15. Unknown gift -> 404 Gift not found
+POST {{host}}/gift-lists/{{listId}}/gifts/00000000-0000-0000-0000-000000000003/purchase
+Content-Type: application/json
+
+{
+  "buyerName": "Eve"
+}
+
+### 16. Validation: empty owner name -> 400 Invalid request
+POST {{host}}/gift-lists/
+Content-Type: application/json
+
+{
+  "ownerName": "",
+  "maxTotalPerBuyer": 50
+}
+
+### 17. Validation: negative price -> 400 Invalid request
+POST {{host}}/gift-lists/{{listId}}/gifts
+Content-Type: application/json
+X-Owner-Token: {{ownerToken}}
+
+{
+  "name": "Bad gift",
+  "price": -5
+}
