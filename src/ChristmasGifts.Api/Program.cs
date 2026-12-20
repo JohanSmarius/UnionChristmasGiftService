@@ -1,5 +1,4 @@
 using ChristmasGifts.Api;
-using Microsoft.AspNetCore.Diagnostics;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<IGiftRepository, InMemoryGiftRepository>();
@@ -8,19 +7,26 @@ builder.Services.AddScoped<IGiftService, GiftService>();
 builder.Services.AddProblemDetails();
 
 var app = builder.Build();
+app.UseExceptionHandler();
 
-app.UseExceptionHandler(handler => handler.Run(async context =>
+// A missing/malformed token becomes Guid.Empty, which never matches a list's owner token.
+static Guid Token(HttpRequest r) => Guid.TryParse(r.Headers["X-Owner-Token"], out var t) ? t : Guid.Empty;
+
+static IResult Problem(int status, string title, string? detail) =>
+    Results.Problem(title: title, statusCode: status, detail: detail);
+
+// Error statuses shared by all endpoints; success statuses are handled per endpoint.
+static IResult MapError(ServiceStatus status, string? detail) => status switch
 {
-    var ex = context.Features.Get<IExceptionHandlerFeature>()?.Error;
-    var (status, title, detail) = ex is BusinessRuleException b
-        ? (b.StatusCode, b.Title, b.Message)
-        : (StatusCodes.Status500InternalServerError, "Server error", "An unexpected error occurred.");
-    context.Response.StatusCode = status;
-    await context.Response.WriteAsJsonAsync(new { title, status, detail });
-}));
-
-static Guid Token(HttpRequest r) =>
-    Guid.TryParse(r.Headers["X-Owner-Token"], out var t) ? t : throw new InvalidOwnerTokenException();
+    ServiceStatus.ValidationFailed => Problem(StatusCodes.Status400BadRequest, "Invalid request", detail),
+    ServiceStatus.Forbidden => Problem(StatusCodes.Status403Forbidden, "Forbidden", detail),
+    ServiceStatus.ListNotFound => Problem(StatusCodes.Status404NotFound, "Gift list not found", detail),
+    ServiceStatus.GiftNotFound => Problem(StatusCodes.Status404NotFound, "Gift not found", detail),
+    ServiceStatus.GiftAlreadyTaken => Problem(StatusCodes.Status409Conflict, "Gift already taken", detail),
+    ServiceStatus.GiftRemovedByRequestor => Problem(StatusCodes.Status409Conflict, "Gift removed by requestor", detail),
+    ServiceStatus.TotalTooExpensive => Problem(StatusCodes.Status422UnprocessableEntity, "Total too expensive", detail),
+    _ => Problem(StatusCodes.Status500InternalServerError, "Server error", "An unexpected error occurred.")
+};
 
 var lists = app.MapGroup("/gift-lists");
 
@@ -28,27 +34,42 @@ var lists = app.MapGroup("/gift-lists");
 lists.MapPost("/", (CreateGiftListRequest req, IGiftService s) =>
 {
     var r = s.CreateList(req);
-    return Results.Created($"/gift-lists/{r.GiftListId}", r);
+    return r.Status == ServiceStatus.Created
+        ? Results.Created($"/gift-lists/{r.Payload!.GiftListId}", r.Payload)
+        : MapError(r.Status, r.Detail);
 });
+
 lists.MapPost("/{listId:guid}/gifts", (Guid listId, AddGiftRequest req, HttpRequest http, IGiftService s) =>
 {
-    var g = s.AddGift(listId, Token(http), req);
-    return Results.Created($"/gift-lists/{listId}/gifts/{g.Id}", g);
+    var r = s.AddGift(listId, Token(http), req);
+    return r.Status == ServiceStatus.Created
+        ? Results.Created($"/gift-lists/{listId}/gifts/{r.Payload!.Id}", r.Payload)
+        : MapError(r.Status, r.Detail);
 });
+
 lists.MapGet("/{listId:guid}/owner-view", (Guid listId, HttpRequest http, IGiftService s) =>
-    Results.Ok(s.GetOwnerGifts(listId, Token(http))));
+{
+    var r = s.GetOwnerGifts(listId, Token(http));
+    return r.Status == ServiceStatus.Ok ? Results.Ok(r.Payload) : MapError(r.Status, r.Detail);
+});
+
 lists.MapDelete("/{listId:guid}/gifts/{giftId:guid}", (Guid listId, Guid giftId, HttpRequest http, IGiftService s) =>
 {
-    s.RemoveGift(listId, giftId, Token(http));
-    return Results.NoContent();
+    var r = s.RemoveGift(listId, giftId, Token(http));
+    return r.Status == ServiceStatus.NoContent ? Results.NoContent() : MapError(r.Status, r.Detail);
 });
 
 // Buyer endpoints (only need the gift list id)
-lists.MapGet("/{listId:guid}/gifts", (Guid listId, IGiftService s) => Results.Ok(s.GetBuyerGifts(listId)));
+lists.MapGet("/{listId:guid}/gifts", (Guid listId, IGiftService s) =>
+{
+    var r = s.GetBuyerGifts(listId);
+    return r.Status == ServiceStatus.Ok ? Results.Ok(r.Payload) : MapError(r.Status, r.Detail);
+});
+
 lists.MapPost("/{listId:guid}/gifts/{giftId:guid}/purchase", (Guid listId, Guid giftId, BuyGiftRequest req, IGiftService s) =>
 {
-    s.BuyGift(listId, giftId, req);
-    return Results.NoContent();
+    var r = s.BuyGift(listId, giftId, req);
+    return r.Status == ServiceStatus.NoContent ? Results.NoContent() : MapError(r.Status, r.Detail);
 });
 
 app.Run();

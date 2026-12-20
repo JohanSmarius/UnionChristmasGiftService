@@ -2,98 +2,114 @@ namespace ChristmasGifts.Api;
 
 public interface IGiftService
 {
-    CreateGiftListResponse CreateList(CreateGiftListRequest request);
-    OwnerGiftDto AddGift(Guid listId, Guid ownerToken, AddGiftRequest request);
-    void RemoveGift(Guid listId, Guid giftId, Guid ownerToken);
-    IReadOnlyList<OwnerGiftDto> GetOwnerGifts(Guid listId, Guid ownerToken);
-    IReadOnlyList<BuyerGiftDto> GetBuyerGifts(Guid listId);
-    void BuyGift(Guid listId, Guid giftId, BuyGiftRequest request);
+    ServiceResult<CreateGiftListResponse> CreateList(CreateGiftListRequest request);
+    ServiceResult<OwnerGiftDto> AddGift(Guid listId, Guid ownerToken, AddGiftRequest request);
+    ServiceResult RemoveGift(Guid listId, Guid giftId, Guid ownerToken);
+    ServiceResult<IReadOnlyList<OwnerGiftDto>> GetOwnerGifts(Guid listId, Guid ownerToken);
+    ServiceResult<IReadOnlyList<BuyerGiftDto>> GetBuyerGifts(Guid listId);
+    ServiceResult BuyGift(Guid listId, Guid giftId, BuyGiftRequest request);
 }
 
 public class GiftService(IGiftRepository repository, TimeProvider clock) : IGiftService
 {
-    public CreateGiftListResponse CreateList(CreateGiftListRequest request)
+    public ServiceResult<CreateGiftListResponse> CreateList(CreateGiftListRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.OwnerName))
-            throw new ValidationRuleException("OwnerName is required.");
+            return Invalid<CreateGiftListResponse>("OwnerName is required.");
         if (request.MaxTotalPerBuyer is <= 0)
-            throw new ValidationRuleException("MaxTotalPerBuyer must be greater than zero.");
+            return Invalid<CreateGiftListResponse>("MaxTotalPerBuyer must be greater than zero.");
 
         var list = new GiftList { OwnerName = request.OwnerName.Trim(), MaxTotalPerBuyer = request.MaxTotalPerBuyer };
         repository.Add(list);
-        return new CreateGiftListResponse(list.Id, list.OwnerToken);
+        return ServiceResult<CreateGiftListResponse>.Created(new(list.Id, list.OwnerToken));
     }
 
-    public OwnerGiftDto AddGift(Guid listId, Guid ownerToken, AddGiftRequest request)
+    public ServiceResult<OwnerGiftDto> AddGift(Guid listId, Guid ownerToken, AddGiftRequest request)
     {
-        var list = GetOwnedList(listId, ownerToken);
-        if (string.IsNullOrWhiteSpace(request.Name))
-            throw new ValidationRuleException("Name is required.");
-        if (request.Price < 0)
-            throw new ValidationRuleException("Price must not be negative.");
+        var list = repository.Find(listId);
+        if (list is null) return ListNotFound<OwnerGiftDto>(listId);
+        if (list.OwnerToken != ownerToken) return Forbidden<OwnerGiftDto>();
+        if (string.IsNullOrWhiteSpace(request.Name)) return Invalid<OwnerGiftDto>("Name is required.");
+        if (request.Price < 0) return Invalid<OwnerGiftDto>("Price must not be negative.");
 
         var gift = new Gift { Name = request.Name.Trim(), Price = request.Price };
         lock (list) list.Gifts.Add(gift);
-        return new OwnerGiftDto(gift.Id, gift.Name, gift.Price);
+        return ServiceResult<OwnerGiftDto>.Created(new(gift.Id, gift.Name, gift.Price));
     }
 
-    public void RemoveGift(Guid listId, Guid giftId, Guid ownerToken)
+    public ServiceResult RemoveGift(Guid listId, Guid giftId, Guid ownerToken)
     {
-        var list = GetOwnedList(listId, ownerToken);
+        var list = repository.Find(listId);
+        if (list is null) return ServiceResult.Fail(ServiceStatus.ListNotFound, ListMessage(listId));
+        if (list.OwnerToken != ownerToken) return ServiceResult.Fail(ServiceStatus.Forbidden, ForbiddenMessage);
+
         lock (list)
         {
-            var gift = list.Gifts.FirstOrDefault(g => g.Id == giftId && !g.IsRemoved)
-                ?? throw new GiftNotFoundException(giftId);
+            var gift = list.Gifts.FirstOrDefault(g => g.Id == giftId && !g.IsRemoved);
+            if (gift is null) return ServiceResult.Fail(ServiceStatus.GiftNotFound, GiftMessage(giftId));
             gift.IsRemoved = true;
+            return ServiceResult.NoContent();
         }
     }
 
-    public IReadOnlyList<OwnerGiftDto> GetOwnerGifts(Guid listId, Guid ownerToken)
+    public ServiceResult<IReadOnlyList<OwnerGiftDto>> GetOwnerGifts(Guid listId, Guid ownerToken)
     {
-        var list = GetOwnedList(listId, ownerToken);
+        var list = repository.Find(listId);
+        if (list is null) return ListNotFound<IReadOnlyList<OwnerGiftDto>>(listId);
+        if (list.OwnerToken != ownerToken) return Forbidden<IReadOnlyList<OwnerGiftDto>>();
         lock (list)
-            return list.Gifts.Where(g => !g.IsRemoved).Select(g => new OwnerGiftDto(g.Id, g.Name, g.Price)).ToList();
+            return ServiceResult<IReadOnlyList<OwnerGiftDto>>.Success(
+                list.Gifts.Where(g => !g.IsRemoved).Select(g => new OwnerGiftDto(g.Id, g.Name, g.Price)).ToList());
     }
 
-    public IReadOnlyList<BuyerGiftDto> GetBuyerGifts(Guid listId)
+    public ServiceResult<IReadOnlyList<BuyerGiftDto>> GetBuyerGifts(Guid listId)
     {
-        var list = GetList(listId);
+        var list = repository.Find(listId);
+        if (list is null) return ListNotFound<IReadOnlyList<BuyerGiftDto>>(listId);
         lock (list)
-            return list.Gifts.Where(g => !g.IsRemoved)
-                .Select(g => new BuyerGiftDto(g.Id, g.Name, g.Price, g.BoughtBy is null)).ToList();
+            return ServiceResult<IReadOnlyList<BuyerGiftDto>>.Success(
+                list.Gifts.Where(g => !g.IsRemoved)
+                    .Select(g => new BuyerGiftDto(g.Id, g.Name, g.Price, g.BoughtBy is null)).ToList());
     }
 
-    public void BuyGift(Guid listId, Guid giftId, BuyGiftRequest request)
+    public ServiceResult BuyGift(Guid listId, Guid giftId, BuyGiftRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.BuyerName))
-            throw new ValidationRuleException("BuyerName is required.");
+            return ServiceResult.Fail(ServiceStatus.ValidationFailed, "BuyerName is required.");
         var buyer = request.BuyerName.Trim();
-        var list = GetList(listId);
+        var list = repository.Find(listId);
+        if (list is null) return ServiceResult.Fail(ServiceStatus.ListNotFound, ListMessage(listId));
 
         lock (list)
         {
-            var gift = list.Gifts.FirstOrDefault(g => g.Id == giftId) ?? throw new GiftNotFoundException(giftId);
-            if (gift.IsRemoved) throw new GiftRemovedByRequestorException(giftId);
-            if (gift.BoughtBy is not null) throw new GiftAlreadyTakenException(giftId);
+            var gift = list.Gifts.FirstOrDefault(g => g.Id == giftId);
+            if (gift is null) return ServiceResult.Fail(ServiceStatus.GiftNotFound, GiftMessage(giftId));
+            if (gift.IsRemoved)
+                return ServiceResult.Fail(ServiceStatus.GiftRemovedByRequestor, $"Gift '{giftId}' was removed by the list owner.");
+            if (gift.BoughtBy is not null)
+                return ServiceResult.Fail(ServiceStatus.GiftAlreadyTaken, $"Gift '{giftId}' has already been taken.");
 
             if (list.MaxTotalPerBuyer is { } max)
             {
                 var newTotal = gift.Price + list.Gifts
                     .Where(g => !g.IsRemoved && string.Equals(g.BoughtBy, buyer, StringComparison.OrdinalIgnoreCase))
                     .Sum(g => g.Price);
-                if (newTotal > max) throw new TotalTooExpensiveException(max, newTotal);
+                if (newTotal > max)
+                    return ServiceResult.Fail(ServiceStatus.TotalTooExpensive,
+                        $"Total of {newTotal:0.00} would exceed the maximum of {max:0.00} per buyer.");
             }
 
             gift.BoughtBy = buyer;
             gift.BoughtAt = clock.GetUtcNow();
+            return ServiceResult.NoContent();
         }
     }
 
-    private GiftList GetList(Guid id) => repository.Find(id) ?? throw new GiftListNotFoundException(id);
+    private const string ForbiddenMessage = "Owner token is missing or invalid.";
+    private static string ListMessage(Guid id) => $"Gift list '{id}' was not found.";
+    private static string GiftMessage(Guid id) => $"Gift '{id}' was not found.";
 
-    private GiftList GetOwnedList(Guid id, Guid token)
-    {
-        var list = GetList(id);
-        return list.OwnerToken == token ? list : throw new InvalidOwnerTokenException();
-    }
+    private static ServiceResult<T> Invalid<T>(string detail) => ServiceResult<T>.Fail(ServiceStatus.ValidationFailed, detail);
+    private static ServiceResult<T> Forbidden<T>() => ServiceResult<T>.Fail(ServiceStatus.Forbidden, ForbiddenMessage);
+    private static ServiceResult<T> ListNotFound<T>(Guid id) => ServiceResult<T>.Fail(ServiceStatus.ListNotFound, ListMessage(id));
 }
