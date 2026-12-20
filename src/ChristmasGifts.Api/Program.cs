@@ -35,6 +35,8 @@ lists.MapPost("/{listId:guid}/gifts", (Guid listId, AddGiftRequest req, HttpRequ
     var g = s.AddGift(listId, Token(http), req);
     return Results.Created($"/gift-lists/{listId}/gifts/{g.Id}", g);
 });
+lists.MapGet("/{listId:guid}/gifts/{giftId:guid}", (Guid listId, Guid giftId, HttpRequest http, IGiftService s) =>
+    Results.Ok(s.GetOwnerGift(listId, giftId, Token(http))));
 lists.MapGet("/{listId:guid}/owner-view", (Guid listId, HttpRequest http, IGiftService s) =>
     Results.Ok(s.GetOwnerGifts(listId, Token(http))));
 lists.MapDelete("/{listId:guid}/gifts/{giftId:guid}", (Guid listId, Guid giftId, HttpRequest http, IGiftService s) =>
