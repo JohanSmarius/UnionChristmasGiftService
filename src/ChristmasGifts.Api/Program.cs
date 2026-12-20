@@ -24,6 +24,9 @@ static IResult MapError(ServiceStatus status, string? detail) => status switch
     ServiceStatus.GiftNotFound => Problem(StatusCodes.Status404NotFound, "Gift not found", detail),
     ServiceStatus.GiftAlreadyTaken => Problem(StatusCodes.Status409Conflict, "Gift already taken", detail),
     ServiceStatus.GiftRemovedByRequestor => Problem(StatusCodes.Status409Conflict, "Gift removed by requestor", detail),
+    ServiceStatus.GiftAlreadyOnList => Problem(StatusCodes.Status409Conflict, "Gift already on list", detail),
+    ServiceStatus.GiftPriceTooHigh => Problem(StatusCodes.Status422UnprocessableEntity, "Gift price too high", detail),
+    ServiceStatus.AgeRestrictionNotMet => Problem(StatusCodes.Status422UnprocessableEntity, "Age restriction not met", detail),
     ServiceStatus.TotalTooExpensive => Problem(StatusCodes.Status422UnprocessableEntity, "Total too expensive", detail),
     _ => Problem(StatusCodes.Status500InternalServerError, "Server error", "An unexpected error occurred.")
 };
@@ -45,6 +48,12 @@ lists.MapPost("/{listId:guid}/gifts", (Guid listId, AddGiftRequest req, HttpRequ
     return r.Status == ServiceStatus.Created
         ? Results.Created($"/gift-lists/{listId}/gifts/{r.Payload!.Id}", r.Payload)
         : MapError(r.Status, r.Detail);
+});
+
+lists.MapGet("/{listId:guid}/gifts/{giftId:guid}", (Guid listId, Guid giftId, HttpRequest http, IGiftService s) =>
+{
+    var r = s.GetOwnerGift(listId, giftId, Token(http));
+    return r.Status == ServiceStatus.Ok ? Results.Ok(r.Payload) : MapError(r.Status, r.Detail);
 });
 
 lists.MapGet("/{listId:guid}/owner-view", (Guid listId, HttpRequest http, IGiftService s) =>

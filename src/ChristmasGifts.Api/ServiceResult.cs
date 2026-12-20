@@ -11,7 +11,10 @@ public enum ServiceStatus
     GiftNotFound,
     GiftAlreadyTaken,
     GiftRemovedByRequestor,
-    TotalTooExpensive
+    TotalTooExpensive,
+    GiftPriceTooHigh,
+    AgeRestrictionNotMet,
+    GiftAlreadyOnList
 }
 
 // Status plus optional payload (on success); Detail explains a failure.
