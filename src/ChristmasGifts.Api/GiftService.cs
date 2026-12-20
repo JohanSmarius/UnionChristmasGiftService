@@ -4,6 +4,7 @@ public interface IGiftService
 {
     CreateListResult CreateList(CreateGiftListRequest request);
     AddGiftResult AddGift(Guid listId, Guid ownerToken, AddGiftRequest request);
+    GetGiftResult GetOwnerGift(Guid listId, Guid giftId, Guid ownerToken);
     RemoveGiftResult RemoveGift(Guid listId, Guid giftId, Guid ownerToken);
     OwnerGiftsResult GetOwnerGifts(Guid listId, Guid ownerToken);
     BuyerGiftsResult GetBuyerGifts(Guid listId);
@@ -19,7 +20,18 @@ public class GiftService(IGiftRepository repository, TimeProvider clock) : IGift
         if (request.MaxTotalPerBuyer is <= 0)
             return new ValidationFailed("MaxTotalPerBuyer must be greater than zero.");
 
-        var list = new GiftList { OwnerName = request.OwnerName.Trim(), MaxTotalPerBuyer = request.MaxTotalPerBuyer };
+        if (request.MaxGiftPrice is <= 0)
+            return new ValidationFailed("MaxGiftPrice must be greater than zero.");
+        if (request.OwnerAge is < 0)
+            return new ValidationFailed("OwnerAge must not be negative.");
+
+        var list = new GiftList
+        {
+            OwnerName = request.OwnerName.Trim(),
+            MaxTotalPerBuyer = request.MaxTotalPerBuyer,
+            MaxGiftPrice = request.MaxGiftPrice,
+            OwnerAge = request.OwnerAge
+        };
         repository.Add(list);
         return new CreateGiftListResponse(list.Id, list.OwnerToken);
     }
@@ -33,9 +45,40 @@ public class GiftService(IGiftRepository repository, TimeProvider clock) : IGift
         if (request.Price < 0)
             return new ValidationFailed("Price must not be negative.");
 
-        var gift = new Gift { Name = request.Name.Trim(), Price = request.Price };
-        lock (list) list.Gifts.Add(gift);
-        return new OwnerGiftDto(gift.Id, gift.Name, gift.Price);
+        if (request.MinimumAge is < 0)
+            return new ValidationFailed("MinimumAge must not be negative.");
+
+        if (list.MaxGiftPrice is { } maxPrice && request.Price > maxPrice)
+            return new GiftPriceTooHigh(request.Price, maxPrice);
+
+        if (request.MinimumAge is { } minAge)
+        {
+            if (list.OwnerAge is not { } ownerAge)
+                return new ValidationFailed("The list needs an OwnerAge to add an age-restricted gift.");
+            if (ownerAge < minAge) return new AgeRestrictionNotMet("list owner", minAge);
+        }
+
+        var name = request.Name.Trim();
+        var gift = new Gift { Name = name, Price = request.Price, MinimumAge = request.MinimumAge };
+        lock (list)
+        {
+            if (list.Gifts.Any(g => !g.IsRemoved && string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase)))
+                return new GiftAlreadyOnList(name);
+            list.Gifts.Add(gift);
+        }
+        return new OwnerGiftDto(gift.Id, gift.Name, gift.Price, gift.MinimumAge);
+    }
+
+    public GetGiftResult GetOwnerGift(Guid listId, Guid giftId, Guid ownerToken)
+    {
+        if (repository.Find(listId) is not { } list) return new ListNotFound(listId);
+        if (list.OwnerToken != ownerToken) return new InvalidOwnerToken();
+        lock (list)
+        {
+            var gift = list.Gifts.FirstOrDefault(g => g.Id == giftId && !g.IsRemoved);
+            if (gift is null) return new GiftNotFound(giftId);
+            return new OwnerGiftDto(gift.Id, gift.Name, gift.Price, gift.MinimumAge);
+        }
     }
 
     public RemoveGiftResult RemoveGift(Guid listId, Guid giftId, Guid ownerToken)
@@ -59,7 +102,7 @@ public class GiftService(IGiftRepository repository, TimeProvider clock) : IGift
         lock (list)
         {
             IReadOnlyList<OwnerGiftDto> gifts = list.Gifts.Where(g => !g.IsRemoved)
-                .Select(g => new OwnerGiftDto(g.Id, g.Name, g.Price)).ToList();
+                .Select(g => new OwnerGiftDto(g.Id, g.Name, g.Price, g.MinimumAge)).ToList();
             return new OwnerGiftsResult(gifts);
         }
     }
@@ -70,7 +113,7 @@ public class GiftService(IGiftRepository repository, TimeProvider clock) : IGift
         lock (list)
         {
             IReadOnlyList<BuyerGiftDto> gifts = list.Gifts.Where(g => !g.IsRemoved)
-                .Select(g => new BuyerGiftDto(g.Id, g.Name, g.Price, g.BoughtBy is null)).ToList();
+                .Select(g => new BuyerGiftDto(g.Id, g.Name, g.Price, g.BoughtBy is null, g.MinimumAge)).ToList();
             return new BuyerGiftsResult(gifts);
         }
     }
@@ -79,6 +122,8 @@ public class GiftService(IGiftRepository repository, TimeProvider clock) : IGift
     {
         if (string.IsNullOrWhiteSpace(request.BuyerName))
             return new ValidationFailed("BuyerName is required.");
+        if (request.BuyerAge is < 0)
+            return new ValidationFailed("BuyerAge must not be negative.");
         var buyer = request.BuyerName.Trim();
         if (repository.Find(listId) is not { } list) return new ListNotFound(listId);
 
@@ -88,6 +133,13 @@ public class GiftService(IGiftRepository repository, TimeProvider clock) : IGift
             if (gift is null) return new GiftNotFound(giftId);
             if (gift.IsRemoved) return new GiftRemovedByRequestor(giftId);
             if (gift.BoughtBy is not null) return new GiftAlreadyTaken(giftId);
+
+            if (gift.MinimumAge is { } minAge)
+            {
+                if (request.BuyerAge is not { } buyerAge)
+                    return new ValidationFailed("BuyerAge is required for this gift.");
+                if (buyerAge < minAge) return new AgeRestrictionNotMet("buyer", minAge);
+            }
 
             if (list.MaxTotalPerBuyer is { } max)
             {

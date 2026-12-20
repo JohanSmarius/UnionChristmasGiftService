@@ -21,6 +21,9 @@ static IResult GiftNotFoundProblem(GiftNotFound e) =>
     Problem("Gift not found", StatusCodes.Status404NotFound, $"Gift '{e.GiftId}' was not found.");
 static IResult ForbiddenProblem() =>
     Problem("Forbidden", StatusCodes.Status403Forbidden, "Owner token is missing or invalid.");
+static IResult AgeProblem(AgeRestrictionNotMet e) =>
+    Problem("Age restriction not met", StatusCodes.Status422UnprocessableEntity,
+        $"The {e.Who} must be at least {e.MinimumAge} for this gift.");
 static IResult ValidationProblem(ValidationFailed e) =>
     Problem("Invalid request", StatusCodes.Status400BadRequest, e.Message);
 
@@ -40,6 +43,20 @@ lists.MapPost("/{listId:guid}/gifts", (Guid listId, AddGiftRequest req, HttpRequ
         ListNotFound e => ListNotFoundProblem(e),
         InvalidOwnerToken => ForbiddenProblem(),
         ValidationFailed e => ValidationProblem(e),
+        GiftPriceTooHigh e => Problem("Gift price too high", StatusCodes.Status422UnprocessableEntity,
+            $"Price {e.Price:0.00} exceeds the maximum gift price of {e.Max:0.00}."),
+        AgeRestrictionNotMet e => AgeProblem(e),
+        GiftAlreadyOnList e => Problem("Gift already on list", StatusCodes.Status409Conflict,
+            $"Gift '{e.Name}' is already on the list."),
+    });
+
+lists.MapGet("/{listId:guid}/gifts/{giftId:guid}", (Guid listId, Guid giftId, HttpRequest http, IGiftService s) =>
+    s.GetOwnerGift(listId, giftId, Token(http)) switch
+    {
+        OwnerGiftDto g => Results.Ok(g),
+        ListNotFound e => ListNotFoundProblem(e),
+        InvalidOwnerToken => ForbiddenProblem(),
+        GiftNotFound e => GiftNotFoundProblem(e),
     });
 
 lists.MapGet("/{listId:guid}/owner-view", (Guid listId, HttpRequest http, IGiftService s) =>
@@ -78,6 +95,7 @@ lists.MapPost("/{listId:guid}/gifts/{giftId:guid}/purchase", (Guid listId, Guid 
             $"Gift '{e.GiftId}' has already been taken."),
         TotalTooExpensive e => Problem("Total too expensive", StatusCodes.Status422UnprocessableEntity,
             $"Total of {e.NewTotal:0.00} would exceed the maximum of {e.Max:0.00} per buyer."),
+        AgeRestrictionNotMet e => AgeProblem(e),
         ValidationFailed e => ValidationProblem(e),
     });
 
